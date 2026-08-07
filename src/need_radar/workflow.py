@@ -1,127 +1,92 @@
 from __future__ import annotations
 
-import csv
-from pathlib import Path
-
 from langgraph.graph import END, START, StateGraph
 
-from need_radar.agents import Extractor
+from need_radar.agents.base import BaseAgent
 from need_radar.config import Settings
-from need_radar.config import settings as default_settings
-from need_radar.evaluation import evaluate_run
-from need_radar.schemas import ExtractionResult, FailedExtraction, RadarState, RawFeedback
-from need_radar.storage import save_run_artifacts
-from need_radar.validators import deduplicate_extraction, validate_extraction
+from need_radar.schemas.content import RawFeedback
+from need_radar.schemas.evidence import ReaderRequest, ReaderResult
+from need_radar.schemas.research import (
+    CollectionRequest,
+    QueryPlan,
+    ResearchPlan,
+    ResearchRequest,
+)
+from need_radar.schemas.result import (
+    ClusteringRequest,
+    DailyReport,
+    ReportRequest,
+    TopicSummary,
+)
+from need_radar.schemas.state import ResearchState
+from need_radar.tools.storage import save_research_run
 
 
-def read_feedback_csv(path: Path, limit: int | None = None) -> list[RawFeedback]:
-    with path.open(newline="", encoding="utf-8") as file:
-        records = []
-        for row in csv.DictReader(file):
-            normalized = {key: (value if value != "" else None) for key, value in row.items()}
-            if normalized.get("engagement") is not None:
-                normalized["engagement"] = int(normalized["engagement"])
-            records.append(RawFeedback.model_validate(normalized))
-            if limit is not None and len(records) >= limit:
-                break
-    return records
-
-
-def load_feedback(state: RadarState) -> RadarState:
-    feedback = read_feedback_csv(Path(state["input_path"]), state.get("limit"))
-    return {"feedback": feedback, "errors": []}
-
-
-def build_validation_graph():
-    graph = StateGraph(RadarState)
-    graph.add_node("load_feedback", load_feedback)
-    graph.add_edge(START, "load_feedback")
-    graph.add_edge("load_feedback", END)
-    return graph.compile()
-
-
-def build_stage1_graph(
-    extractor: Extractor,
-    settings: Settings = default_settings,
+def build_research_graph(
+    *,
+    planner: BaseAgent[ResearchRequest, ResearchPlan],
+    query_agent: BaseAgent[ResearchPlan, QueryPlan],
+    collector: BaseAgent[CollectionRequest, list[RawFeedback]],
+    reader: BaseAgent[ReaderRequest, ReaderResult],
+    clusterer: BaseAgent[ClusteringRequest, list[TopicSummary]],
+    reporter: BaseAgent[ReportRequest, DailyReport],
+    settings: Settings,
 ):
-    def extract_evidence(state: RadarState) -> RadarState:
-        results: dict[str, ExtractionResult] = {}
-        failures: list[FailedExtraction] = []
-        for feedback in state["feedback"]:
-            try:
-                results[feedback.id] = extractor.extract(feedback)
-            except Exception as exc:  # noqa: BLE001 - isolate provider failures per item.
-                failures.append(
-                    FailedExtraction(
-                        feedback_id=feedback.id,
-                        stage="extract",
-                        errors=[str(exc)],
-                        attempts=1,
-                    )
-                )
-        return {"raw_extractions": results, "failed_items": failures}
+    def plan_research(state: ResearchState) -> ResearchState:
+        return {"plan": planner.run(state["request"])}
 
-    def validate_and_repair(state: RadarState) -> RadarState:
-        feedback_by_id = {item.id: item for item in state["feedback"]}
-        valid: list[ExtractionResult] = []
-        failures = list(state.get("failed_items", []))
+    def generate_queries(state: ResearchState) -> ResearchState:
+        return {"query_plan": query_agent.run(state["plan"])}
 
-        for source_feedback_id, result in state.get("raw_extractions", {}).items():
-            feedback = feedback_by_id[source_feedback_id]
-            issues = validate_extraction(feedback, result)
-            if not issues:
-                valid.append(deduplicate_extraction(result))
-                continue
-
-            try:
-                repaired = extractor.extract(feedback, repair_issues=issues)
-            except Exception as exc:  # noqa: BLE001 - isolate provider failures per item.
-                failures.append(
-                    FailedExtraction(
-                        feedback_id=feedback.id,
-                        stage="repair",
-                        errors=[*issues, str(exc)],
-                        attempts=2,
-                    )
-                )
-                continue
-
-            repaired_issues = validate_extraction(feedback, repaired)
-            if repaired_issues:
-                failures.append(
-                    FailedExtraction(
-                        feedback_id=feedback.id,
-                        stage="validate",
-                        errors=repaired_issues,
-                        attempts=2,
-                    )
-                )
-            else:
-                valid.append(deduplicate_extraction(repaired))
-        return {"valid_extractions": valid, "failed_items": failures}
-
-    def evaluate_results(state: RadarState) -> RadarState:
-        metrics = evaluate_run(
-            feedback=state["feedback"],
-            raw_extractions=list(state.get("raw_extractions", {}).values()),
-            valid_extractions=state.get("valid_extractions", []),
-            failed_count=len(state.get("failed_items", [])),
+    def collect_sources(state: ResearchState) -> ResearchState:
+        request = CollectionRequest(
+            query_plan=state["query_plan"],
+            limit=state["request"].limit,
         )
-        return {"metrics": metrics}
+        feedback = collector.run(request)
+        if not feedback:
+            raise ValueError(f"No fixture data found for {state['request'].platform}")
+        return {"feedback": feedback}
 
-    def save_results(state: RadarState) -> RadarState:
-        return {"output_paths": save_run_artifacts(state, settings)}
+    def read_sources(state: ResearchState) -> ResearchState:
+        return {"reader_result": reader.run(ReaderRequest(feedback=state["feedback"]))}
 
-    graph = StateGraph(RadarState)
-    graph.add_node("load_feedback", load_feedback)
-    graph.add_node("extract_evidence", extract_evidence)
-    graph.add_node("validate_and_repair", validate_and_repair)
-    graph.add_node("evaluate_results", evaluate_results)
-    graph.add_node("save_results", save_results)
-    graph.add_edge(START, "load_feedback")
-    graph.add_edge("load_feedback", "extract_evidence")
-    graph.add_edge("extract_evidence", "validate_and_repair")
-    graph.add_edge("validate_and_repair", "evaluate_results")
-    graph.add_edge("evaluate_results", "save_results")
-    graph.add_edge("save_results", END)
+    def cluster_evidence(state: ResearchState) -> ResearchState:
+        request = ClusteringRequest(
+            feedback=state["feedback"],
+            extractions=state["reader_result"].extractions,
+        )
+        return {"topics": clusterer.run(request)}
+
+    def write_report(state: ResearchState) -> ResearchState:
+        request = ReportRequest(
+            request=state["request"],
+            plan=state["plan"],
+            query_plan=state["query_plan"],
+            feedback_count=len(state["feedback"]),
+            topics=state["topics"],
+            failed_items=state["reader_result"].failed_items,
+            fixture_mode=state["fixture_mode"],
+        )
+        return {"report": reporter.run(request)}
+
+    def persist_report(state: ResearchState) -> ResearchState:
+        return {"output_paths": save_research_run(state, settings)}
+
+    graph = StateGraph(ResearchState)
+    graph.add_node("plan_research", plan_research)
+    graph.add_node("generate_queries", generate_queries)
+    graph.add_node("collect_sources", collect_sources)
+    graph.add_node("read_sources", read_sources)
+    graph.add_node("cluster_evidence", cluster_evidence)
+    graph.add_node("write_report", write_report)
+    graph.add_node("persist_report", persist_report)
+    graph.add_edge(START, "plan_research")
+    graph.add_edge("plan_research", "generate_queries")
+    graph.add_edge("generate_queries", "collect_sources")
+    graph.add_edge("collect_sources", "read_sources")
+    graph.add_edge("read_sources", "cluster_evidence")
+    graph.add_edge("cluster_evidence", "write_report")
+    graph.add_edge("write_report", "persist_report")
+    graph.add_edge("persist_report", END)
     return graph.compile()

@@ -2,144 +2,144 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from pydantic import ValidationError
 
-from need_radar.agents import PROMPT_VERSION, LangChainEvidenceExtractor
+from need_radar.agents.cluster import ClusterAgent
+from need_radar.agents.collector import FixtureCollectorAgent
+from need_radar.agents.planner import FixturePlannerAgent, ResearchPlannerAgent
+from need_radar.agents.query import FixtureQueryAgent, QueryAgent
+from need_radar.agents.reader import FixtureReaderAgent, ReaderAgent
+from need_radar.agents.report import ReportAgent, TemplateReportAgent
 from need_radar.config import settings
-from need_radar.embeddings import build_embedding_model
-from need_radar.evaluation import evaluate_run
 from need_radar.model import build_chat_model
-from need_radar.schemas import ExtractionResult
-from need_radar.stage2 import build_stage2_graph
-from need_radar.storage import read_jsonl
-from need_radar.topics import AspectTopicNamer, LangChainTopicNamer
-from need_radar.workflow import build_stage1_graph, build_validation_graph, read_feedback_csv
+from need_radar.schemas.content import Platform
+from need_radar.schemas.research import ResearchRequest
+from need_radar.tools.fixture_collector import read_feedback_fixture
+from need_radar.workflow import build_research_graph
+
+DEFAULT_QUESTION = "What needs and pain points do users report about AI creative writing models?"
 
 
-def validate_data() -> int:
-    graph = build_validation_graph()
+def validate_fixture(platform: Platform, limit: int) -> int:
     try:
-        result = graph.invoke({"input_path": str(settings.raw_data_path)})
-    except (FileNotFoundError, ImportError, ValidationError, ValueError) as exc:
-        print(f"Data validation failed: {exc}")
+        records = read_feedback_fixture(settings.raw_data_path, platform, limit)
+    except (FileNotFoundError, ValidationError, ValueError) as exc:
+        print(f"Fixture validation failed: {exc}")
         return 1
-    print(f"Data validation passed: {len(result['feedback'])} rows")
+    print(f"Fixture validation passed: {len(records)} {platform} rows")
     return 0
 
 
-def run_stage1(limit: int) -> int:
+def run_research(
+    *,
+    platform: Platform,
+    question: str,
+    report_date: date,
+    limit: int,
+    dry_run: bool,
+) -> int:
     try:
-        model = build_chat_model(settings)
-        extractor = LangChainEvidenceExtractor(model)
-        graph = build_stage1_graph(extractor, settings)
+        if dry_run:
+            planner = FixturePlannerAgent()
+            query_agent = FixtureQueryAgent()
+            reader = FixtureReaderAgent(settings.gold_evidence_path)
+            reporter = TemplateReportAgent()
+        else:
+            model = build_chat_model(settings)
+            planner = ResearchPlannerAgent(model)
+            query_agent = QueryAgent(model)
+            reader = ReaderAgent(model)
+            reporter = ReportAgent(model)
+
+        graph = build_research_graph(
+            planner=planner,
+            query_agent=query_agent,
+            collector=FixtureCollectorAgent(settings.raw_data_path),
+            reader=reader,
+            clusterer=ClusterAgent(),
+            reporter=reporter,
+            settings=settings,
+        )
         result = graph.invoke(
             {
                 "run_id": datetime.now(UTC).strftime("%Y%m%d_%H%M%S"),
-                "input_path": str(settings.raw_data_path),
-                "limit": limit,
-                "model_name": settings.model_name,
-                "prompt_version": PROMPT_VERSION,
+                "fixture_mode": True,
+                "request": ResearchRequest(
+                    platform=platform,
+                    question=question,
+                    report_date=report_date,
+                    limit=limit,
+                ),
             }
         )
-    except (FileNotFoundError, ImportError, ValidationError, ValueError) as exc:
-        print(f"Stage 1 run failed: {exc}")
+    except Exception as exc:  # noqa: BLE001 - CLI is the final error boundary.
+        print(f"Research run failed: {exc}")
         return 1
 
-    print(json.dumps(result["metrics"].model_dump(mode="json"), ensure_ascii=False, indent=2))
-    print(json.dumps(result["output_paths"], ensure_ascii=False, indent=2))
-    return 0
-
-
-def evaluate_saved() -> int:
-    try:
-        feedback = read_feedback_csv(settings.raw_data_path)
-        evidence_path = settings.processed_dir / "model_evidence.jsonl"
-        if not evidence_path.exists():
-            raise FileNotFoundError("No saved extraction found; run stage 1 first")
-        raw_records = read_jsonl(evidence_path)
-        results = [ExtractionResult.model_validate(item) for item in raw_records]
-    except (FileNotFoundError, ValidationError, ValueError) as exc:
-        print(f"Evaluation failed: {exc}")
-        return 1
-
-    metrics = evaluate_run(feedback, results, results, failed_count=len(feedback) - len(results))
-    print(json.dumps(metrics.model_dump(mode="json"), ensure_ascii=False, indent=2))
-    return 0
-
-
-def run_stage2(distance_threshold: float, label_with_llm: bool) -> int:
-    evidence_path = settings.processed_dir / "model_evidence.jsonl"
-    if not evidence_path.exists():
-        print("Stage 2 run failed: no model_evidence.jsonl; run stage 1 first")
-        return 1
-    try:
-        embedding_model = build_embedding_model(settings)
-        if label_with_llm:
-            topic_namer = LangChainTopicNamer(build_chat_model(settings))
-        else:
-            topic_namer = AspectTopicNamer()
-        graph = build_stage2_graph(embedding_model, topic_namer, settings)
-        result = graph.invoke(
-            {
-                "run_id": f"stage2_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}",
-                "input_path": str(settings.raw_data_path),
-                "evidence_path": str(evidence_path),
-                "distance_threshold": distance_threshold,
-            }
-        )
-    except (FileNotFoundError, ImportError, ValidationError, ValueError) as exc:
-        print(f"Stage 2 run failed: {exc}")
-        return 1
-
-    print(json.dumps(result["metrics"].model_dump(mode="json"), ensure_ascii=False, indent=2))
-    print(json.dumps(result["output_paths"], ensure_ascii=False, indent=2))
+    summary = {
+        "mode": "dry-run" if dry_run else "minimax",
+        "platform": platform,
+        "feedback_count": len(result["feedback"]),
+        "evidence_count": sum(topic.size for topic in result["topics"]),
+        "topic_count": len(result["topics"]),
+        "failed_count": len(result["reader_result"].failed_items),
+        "output_paths": result["output_paths"],
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="need-radar")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    subparsers.add_parser("validate-data", help="Validate the raw feedback CSV without an API call")
-    run_parser = subparsers.add_parser("run", help="Run stage 1 extraction")
+
+    validate_parser = subparsers.add_parser(
+        "validate", help="Validate fixture data without any model call"
+    )
+    validate_parser.add_argument("--platform", choices=["reddit", "x", "youtube"], default="reddit")
+    validate_parser.add_argument("--limit", type=int, default=3)
+
+    run_parser = subparsers.add_parser(
+        "run", help="Run the single-platform DeepResearch MVP with MiniMax"
+    )
+    run_parser.add_argument("--platform", choices=["reddit", "x", "youtube"], default="reddit")
+    run_parser.add_argument("--question", default=DEFAULT_QUESTION)
+    run_parser.add_argument("--date", default=datetime.now(UTC).date().isoformat())
     run_parser.add_argument(
         "--limit",
         type=int,
-        default=1,
-        help="Number of rows to process; defaults to 1 to control API cost",
+        default=3,
+        help="Maximum fixture items; defaults to 3 to control MiniMax token usage",
     )
-    subparsers.add_parser(
-        "evaluate", help="Evaluate the latest saved extraction without an API call"
-    )
-    cluster_parser = subparsers.add_parser(
-        "cluster", help="Run stage 2 embedding, clustering, and topic construction"
-    )
-    cluster_parser.add_argument(
-        "--distance-threshold",
-        type=float,
-        default=settings.cluster_distance_threshold,
-        help="Maximum cosine distance for merging evidence; default comes from config",
-    )
-    cluster_parser.add_argument(
-        "--label-with-llm",
+    run_parser.add_argument(
+        "--dry-run",
         action="store_true",
-        help="Use the configured chat model to name topics; default uses zero-cost aspect labels",
+        help="Use fixture agents and human annotations; makes zero model calls",
     )
     args = parser.parse_args()
 
-    if args.command == "validate-data":
-        return validate_data()
+    if args.limit < 1 or args.limit > 100:
+        parser.error("--limit must be between 1 and 100")
+    platform: Platform = args.platform
+
+    if args.command == "validate":
+        return validate_fixture(platform, args.limit)
     if args.command == "run":
-        if args.limit < 1:
-            parser.error("--limit must be at least 1")
-        return run_stage1(args.limit)
-    if args.command == "evaluate":
-        return evaluate_saved()
-    if args.command == "cluster":
-        if not 0 < args.distance_threshold < 2:
-            parser.error("--distance-threshold must be between 0 and 2")
-        return run_stage2(args.distance_threshold, args.label_with_llm)
+        try:
+            report_date = date.fromisoformat(args.date)
+        except ValueError:
+            parser.error("--date must use YYYY-MM-DD")
+        if not args.dry_run:
+            print("MiniMax enabled: Planner, Query, Reader, and Report will each make one call.")
+        return run_research(
+            platform=platform,
+            question=args.question,
+            report_date=report_date,
+            limit=args.limit,
+            dry_run=args.dry_run,
+        )
     return 1
 
 

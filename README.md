@@ -1,91 +1,73 @@
 # DeepResearch Need Radar
 
-面向 AI 创意写作场景的跨平台用户需求雷达。第一阶段使用人工整理的
-50～100 条 Reddit、X、YouTube 真实反馈，验证以下离线链路：
+每天选择一个平台，研究 AI 创意写作相关用户反馈，并生成带原文引用和来源链接的日报。
+
+## MVP 流程
 
 ```text
-CSV → 需求证据抽取 → 证据校验 → 主题聚类 → 趋势统计 → 报告 → Critic
+Research Planner
+→ Query Agent
+→ Fixture Collector
+→ Reader Agent
+→ Cluster Agent
+→ Report Agent
 ```
 
-## 当前阶段
+- Planner、Query、Reader、Report 默认调用 `config.py` 中配置的 MiniMax。
+- Collector 当前读取人工测试 CSV，只返回本次选择的平台。
+- Reader 将同一批反馈一次提交给模型，减少调用次数。
+- Cluster 当前按抽取出的需求维度归并，不调用模型、不下载 Embedding。
+- Report 只接收主题和代表证据，不重复读取全部原文。
 
-阶段一已实现需求证据抽取工作流：读取 CSV、调用 LangChain structured
-output、校验证据原文、单条修复、保存 JSONL 和生成基础运行指标。模型接口
-保持供应商无关；Embedding、聚类和平台 API 尚未接入。
-
-## 输入数据
-
-将人工收集的数据填写到 `data/raw/feedback.csv`。每行代表一条帖子或评论：
-
-| 字段 | 含义 |
-|---|---|
-| `id` | 样本唯一标识 |
-| `platform` | `reddit`、`x` 或 `youtube` |
-| `model_name` | 反馈涉及的 AI 模型 |
-| `published_at` | 原内容发布时间，ISO 8601 格式 |
-| `title` | 帖子或视频标题，可为空 |
-| `content` | 原始反馈正文 |
-| `source_url` | 可访问的原始链接 |
-| `engagement` | 点赞或综合互动数，可为空 |
-| `manual_notes` | 人工备注，可为空 |
-
-## 本地使用
+## 运行
 
 ```bash
-python -m venv .venv
 source .venv/bin/activate
-pip install -e '.[dev]'
-need-radar validate-data
-need-radar run --limit 1
-need-radar evaluate
-need-radar cluster
-pytest
+
+# 零 Token：检查 Reddit 测试数据
+need-radar validate --platform reddit --limit 3
+
+# 零 Token：用人工标注结果跑通完整工作流
+need-radar run --platform reddit --limit 3 --dry-run
+
+# MiniMax：Planner、Query、Reader、Report 各调用一次
+need-radar run --platform reddit --limit 3
 ```
 
-`run` 默认只处理一条反馈，防止误触发整批模型调用。运行前需要配置
-`MODEL_NAME`，并安装所选模型供应商对应的 LangChain integration package。
+可选平台：`reddit`、`youtube`、`x`。一次运行只处理其中一个平台。
 
-阶段一运行产物：
+## 输出
 
 ```text
-data/processed/model_evidence.jsonl
-outputs/runs/<run_id>/failed_items.jsonl
-outputs/runs/<run_id>/evaluation.json
-outputs/runs/<run_id>/run_summary.json
+outputs/reports/<platform>/<date>.md
+outputs/runs/<run_id>/result.json
 ```
 
-## 阶段二：主题聚类
+日报包含研究范围、主题、代表性原文、来源链接和数据限制。测试数据是人工模拟数据，
+因此报告会明确标注不能代表平台真实趋势。
 
-阶段一生成 `model_evidence.jsonl` 后，安装本地 Embedding 依赖并运行：
-
-```bash
-pip install -e '.[dev,embeddings]'
-need-radar cluster
-```
-
-默认只聚类 `pain_point`、`feature_request` 和 `workaround`，避免正面评价和
-总体评价干扰需求主题；使用本地 `BAAI/bge-m3` 和零成本的 aspect 主题名称。
-首次运行会从 Hugging Face 下载模型权重。需要让聊天模型改写主题名称时再显式运行：
-
-```bash
-need-radar cluster --label-with-llm
-```
-
-阶段二产物：
+## 目录
 
 ```text
-data/processed/evidence_index.jsonl
-data/processed/topics.json
-outputs/runs/stage2_<run_id>/stage2_summary.json
+src/need_radar/
+├── agents/       # Planner、Query、Collector、Reader、Cluster、Report
+├── schemas/      # Agent 之间的数据契约
+├── tools/        # 假数据读取、证据校验和结果保存
+├── workflow.py   # 唯一 LangGraph 主图
+├── model.py      # MiniMax/LangChain 模型初始化
+├── config.py
+└── cli.py
 ```
 
-## 模块边界
+架构说明见 [docs/architecture.md](docs/architecture.md)，代码约束见
+[docs/coding_standards.md](docs/coding_standards.md)。
 
-- `schemas.py`：输入、需求证据、失败记录和工作流状态。
-- `model.py`：LangChain 模型初始化接口。
-- `agents.py`：Extractor Agent 和结构化输出调用。
-- `validators.py`：引用原文和业务规则校验。
-- `storage.py`：JSONL 与运行产物持久化。
-- `evaluation.py`：阶段一基础离线指标。
-- `workflow.py`：LangGraph 阶段一主执行图。
-- `cli.py`：本地命令行入口。
+## 当前没有实现
+
+- Reddit、YouTube、X 真实 API
+- Embedding 语义聚类
+- 历史趋势
+- Research Critic
+- 定时任务
+
+这些能力只在当前 MVP 稳定后逐步增加。

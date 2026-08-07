@@ -5,23 +5,17 @@ build-backend = "hatchling.build"
 [project]
 name = "deepresearch-need-radar"
 version = "0.1.0"
-description = "DeepResearch 用户需求洞察 Agent 及自动评测闭环"
+description = "单平台 AI 创意写作用户反馈 DeepResearch 日报工具"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-  "deepagents>=0.5.2,<1",
   "langchain>=1,<2",
+  "langchain-anthropic>=1,<2",
   "langgraph>=1,<2",
-  "pandas>=2.2,<4",
   "pydantic>=2.7,<3",
-  "scikit-learn>=1.5,<2",
 ]
 
 [project.optional-dependencies]
-embeddings = [
-  "langchain-huggingface>=1,<2",
-  "sentence-transformers>=5,<6",
-]
 dev = [
   "pytest>=8,<10",
   "ruff>=0.9,<1",

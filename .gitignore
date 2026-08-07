@@ -2,6 +2,7 @@
 .venv/
 __pycache__/
 .pytest_cache/
+.ruff_cache/
 .langgraph_api/
 *.py[cod]
 
@@ -11,4 +12,3 @@ outputs/reports/*
 !outputs/reports/.gitkeep
 outputs/runs/*
 !outputs/runs/.gitkeep
-
