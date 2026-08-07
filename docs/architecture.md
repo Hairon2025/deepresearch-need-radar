@@ -7,6 +7,9 @@
 
 当前使用人工测试评论模拟平台 API。
 
+目标模型由人工维护在 `config/target_models.toml`。系统不会让 Agent 判断哪些模型是
+“最新模型”；一次研究可以包含多个人工指定的目标模型。
+
 ## 主流程
 
 ```mermaid
@@ -24,7 +27,7 @@ flowchart LR
 
 | Agent | 当前实现 | 是否调用 MiniMax |
 |---|---|---|
-| Planner | 拆解研究问题 | 默认是 |
+| Planner | 按人工目标模型拆解研究问题 | 默认是 |
 | Query | 生成所选平台查询 | 默认是 |
 | Collector | 从人工 CSV 返回所选平台数据 | 否 |
 | Reader | 批量阅读并抽取需求证据 | 默认是 |

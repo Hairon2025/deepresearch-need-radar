@@ -1,0 +1,6 @@
+# This is the manually maintained source of truth for models under research.
+# The Agent model configured in src/need_radar/config.py is a separate concept.
+
+[[models]]
+name = "MiniMax-M3"
+aliases = ["MiniMax M3"]

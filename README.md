@@ -21,6 +21,19 @@ Research Planner
 
 ## 运行
 
+运行前必须人工维护目标模型文件：
+
+```toml
+# config/target_models.toml
+[[models]]
+name = "MiniMax-M3"
+aliases = ["MiniMax M3"]
+```
+
+可以添加多个 `[[models]]`。这里的目标模型是“被研究的模型”，与 `config.py` 中调用
+Agent 的 MiniMax 配置是两个概念。Planner 不会自行发现或修改最新模型名单；配置文件
+缺失、为空或名称/别名冲突时，命令会直接报错。
+
 ```bash
 source .venv/bin/activate
 
@@ -29,6 +42,12 @@ need-radar validate --platform reddit --limit 3
 
 # 零 Token：用人工标注结果跑通完整工作流
 need-radar run --platform reddit --limit 3 --dry-run
+
+# 零 Token：只查看 Planner 的结构化输出
+need-radar plan --platform reddit --limit 3 --dry-run
+
+# MiniMax：只调用 Planner 一次，便于单独评估 Prompt
+need-radar plan --platform reddit --limit 3
 
 # MiniMax：Planner、Query、Reader、Report 各调用一次
 need-radar run --platform reddit --limit 3
@@ -59,8 +78,11 @@ src/need_radar/
 └── cli.py
 ```
 
+项目根目录的 `config/target_models.toml` 是当前研究模型名单的唯一来源。
+
 架构说明见 [docs/architecture.md](docs/architecture.md)，代码约束见
-[docs/coding_standards.md](docs/coding_standards.md)。
+[docs/coding_standards.md](docs/coding_standards.md)。逐模块开发与验收顺序见
+[docs/module_optimization_plan.md](docs/module_optimization_plan.md)。
 
 ## 当前没有实现
 

@@ -2,13 +2,16 @@ from __future__ import annotations
 
 # 用于解析 gold 标准 JSONL 文件
 import json
+
 # 用于按 feedback_id 聚合证据卡片
 from collections import defaultdict
+
 # Path 类型注解
 from pathlib import Path
 
 # LangChain Agent 工厂方法
 from langchain.agents import create_agent
+
 # 聊天模型抽象基类
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -21,6 +24,7 @@ from need_radar.schemas.evidence import (
     ReaderRequest,
     ReaderResult,
 )
+
 # 工具方法：校验抽取结果是否与原始内容一致
 from need_radar.tools.evidence import validate_extraction
 

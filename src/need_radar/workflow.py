@@ -41,7 +41,7 @@ def build_research_graph(
     def collect_sources(state: ResearchState) -> ResearchState:
         request = CollectionRequest(
             query_plan=state["query_plan"],
-            limit=state["request"].limit,
+            limit=state["request"].sample_limit,
         )
         feedback = collector.run(request)
         if not feedback:

@@ -1,75 +1,128 @@
 from __future__ import annotations
 
-# LangChain 提供的 Agent 工厂方法，用于构建结构化输出的 Agent
-from langchain.agents import create_agent
-# 聊天模型抽象基类，便于在不同模型之间替换
-from langchain_core.language_models.chat_models import BaseChatModel
+import json
 
-# 引入 Agent 基类与研究计划相关数据结构
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.prompts import ChatPromptTemplate
+
 from need_radar.agents.base import BaseAgent
 from need_radar.schemas.research import ResearchDimension, ResearchPlan, ResearchRequest
 
-# Planner Agent 的提示词版本号，用于追踪与回滚
-PLANNER_PROMPT_VERSION = "planner_v1"
+PLANNER_PROMPT_VERSION = "planner_v2"
+
+PLANNER_SYSTEM_PROMPT = """
+You are the Research Planner in a single-platform DeepResearch workflow for
+AI creative-writing user feedback.
+
+Your only task is to decompose the user's research question into 3 to 5
+distinct research dimensions. Each dimension must be answerable using
+first-hand user posts or comments from the selected platform.
+
+Each dimension must:
+1. Cover one distinct aspect of the main research question.
+2. Use a stable lowercase snake_case dimension_id.
+3. Include a concrete research_question that evidence can answer.
+4. Include 2 to 5 observable evidence signals in evidence_to_find.
+5. Be useful to a later Query Agent without containing search queries itself.
+
+evidence_to_find may request observable feedback such as first-hand pain-point
+descriptions, explicit feature requests, model comparisons, user workarounds,
+or positive capability reports. It must not state that a finding already exists.
+
+Do not generate search queries, answer the research question, invent user
+findings, estimate prevalence or trends, recommend products, or claim that
+evidence has already been collected.
+
+The target model list is manually selected by the user. Preserve every
+canonical name and alias exactly. Do not add, remove, rename, or infer models.
+""".strip()
+
+PLANNER_USER_PROMPT = """
+Selected platform: {platform}
+Main research question: {question}
+Manually selected target models: {target_models}
+
+Return only the structured research plan.
+""".strip()
 
 
 class FixturePlannerAgent(BaseAgent[ResearchRequest, ResearchPlan]):
-    """零 token 的研究计划生成器，专为 fixture MVP 设计。"""
+    """Zero-token plan used by automated tests and explicit dry runs."""
 
     def run(self, input_data: ResearchRequest) -> ResearchPlan:
-        """根据请求构造固定结构的研究计划，覆盖三个常驻维度。"""
         return ResearchPlan(
             platform=input_data.platform,
             question=input_data.question,
+            target_models=input_data.target_models,
             dimensions=[
                 ResearchDimension(
-                    name="creative_quality",
-                    # 文采、情节、对话、立意等创作质量维度
-                    description="Creativity, prose, dialogue, and idea quality.",
+                    dimension_id="instruction_following",
+                    research_question=(
+                        "What instruction-following problems occur during creative writing?"
+                    ),
+                    evidence_to_find=[
+                        "first-hand reports of ignored writing constraints",
+                        "prompting workarounds used to regain control",
+                        "requests for stronger instruction control",
+                    ],
                 ),
                 ResearchDimension(
-                    name="control_and_consistency",
-                    # 指令遵循、记忆与长篇一致性等控制力维度
-                    description="Instruction following, memory, and long-form consistency.",
+                    dimension_id="long_form_consistency",
+                    research_question=(
+                        "What information or narrative state do models lose in long-form writing?"
+                    ),
+                    evidence_to_find=[
+                        "forgotten character facts or relationships",
+                        "lost worldbuilding or plot constraints",
+                        "external memory and story-bible workarounds",
+                    ],
                 ),
                 ResearchDimension(
-                    name="workflow_and_workarounds",
-                    # 用户工作流、重复提示、模型切换等使用习惯维度
-                    description="User workflows, repeated prompting, and model switching.",
+                    dimension_id="creative_quality",
+                    research_question=("How do users evaluate prose, dialogue, and originality?"),
+                    evidence_to_find=[
+                        "positive examples of creative-writing quality",
+                        "complaints about generic or repetitive writing",
+                        "comparisons with another model",
+                    ],
                 ),
             ],
-            # 时间范围：当前请求对应的日报日期
-            time_scope=f"Daily report for {input_data.report_date.isoformat()}",
-            # 停止条件：达到样本数量上限即停止采集
-            stop_condition=f"Stop after at most {input_data.limit} relevant source items.",
         )
 
 
 class ResearchPlannerAgent(BaseAgent[ResearchRequest, ResearchPlan]):
-    """在线 LangChain 版规划器，仅在 CLI 显式传入 --live 时才会被构造。"""
+    """MiniMax-backed planner used by the default CLI path."""
 
     def __init__(self, model: BaseChatModel) -> None:
-        # 使用 LangChain create_agent 构造结构化输出的 Agent
-        self._agent = create_agent(
-            model=model,
-            tools=[],
-            system_prompt=(
-                # 限定 Agent 只负责规划研究维度，不允许凭空捏造发现
-                "You plan a single-platform daily DeepResearch task about AI creative writing. "
-                "Break the question into a small set of research dimensions. Do not invent findings."
-            ),
-            # 指定响应格式为 ResearchPlan，便于下游直接校验
-            response_format=ResearchPlan,
+        prompt = ChatPromptTemplate.from_messages(
+            [
+                ("system", PLANNER_SYSTEM_PROMPT),
+                ("human", PLANNER_USER_PROMPT),
+            ]
         )
+        self._chain = prompt | model.with_structured_output(ResearchPlan)
 
     def run(self, input_data: ResearchRequest) -> ResearchPlan:
-        # 将请求序列化为 JSON 作为用户消息传入 Agent
-        result = self._agent.invoke(
-            {"messages": [{"role": "user", "content": input_data.model_dump_json()}]}
+        result = self._chain.invoke(
+            {
+                "platform": input_data.platform,
+                "question": input_data.question,
+                "target_models": json.dumps(
+                    [model.model_dump(mode="json") for model in input_data.target_models],
+                    ensure_ascii=False,
+                ),
+            }
         )
-        # 校验并解析模型返回的结构化结果
-        parsed = ResearchPlan.model_validate(result["structured_response"])
-        # 强制使用输入的平台与研究问题，防止模型覆写关键字段
-        return parsed.model_copy(
-            update={"platform": input_data.platform, "question": input_data.question}
+        parsed = result if isinstance(result, ResearchPlan) else ResearchPlan.model_validate(result)
+        return self._bind_request(parsed, input_data)
+
+    @staticmethod
+    def _bind_request(plan: ResearchPlan, request: ResearchRequest) -> ResearchPlan:
+        """Prevent model output from changing user-controlled research scope."""
+        return plan.model_copy(
+            update={
+                "platform": request.platform,
+                "question": request.question,
+                "target_models": request.target_models,
+            }
         )

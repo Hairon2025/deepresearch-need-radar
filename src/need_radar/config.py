@@ -9,6 +9,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 @dataclass(frozen=True)
 class Settings:
+    target_models_path: Path = PROJECT_ROOT / "config" / "target_models.toml"
     raw_data_path: Path = PROJECT_ROOT / "data" / "raw" / "feedback.csv"
     gold_evidence_path: Path = PROJECT_ROOT / "data" / "annotated" / "gold_evidence.jsonl"
     processed_dir: Path = PROJECT_ROOT / "data" / "processed"

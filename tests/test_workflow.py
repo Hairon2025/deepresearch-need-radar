@@ -8,7 +8,7 @@ from need_radar.agents.query import FixtureQueryAgent
 from need_radar.agents.reader import FixtureReaderAgent
 from need_radar.agents.report import TemplateReportAgent
 from need_radar.config import Settings
-from need_radar.schemas.research import ResearchRequest
+from need_radar.schemas.research import ResearchRequest, TargetModel
 from need_radar.workflow import build_research_graph
 
 
@@ -38,8 +38,10 @@ def test_mvp_graph_creates_single_platform_report(tmp_path: Path) -> None:
             "request": ResearchRequest(
                 platform="reddit",
                 question="What needs do creative-writing users report?",
+                target_models=[TargetModel(name="MiniMax-M3", aliases=["MiniMax M3"])],
                 report_date=date(2026, 8, 7),
-                limit=3,
+                sample_limit=3,
+                max_query_rounds=1,
             ),
         }
     )
